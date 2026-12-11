@@ -132,7 +132,7 @@ SECTOR_INDICATORS = {
 
 PROJECT_DISTRICTS = {
     "P01": ["Akkar"],
-    "P02": ["El Hermel", "Baalbek"],
+    "P02": ["El Hermel","Baalbek"],
     "P03": ["West Bekaa"],
     "P04": ["West Bekaa", "Zahle"],
     "P05": ["El Hermel"],
@@ -148,6 +148,7 @@ PROJECT_DISTRICTS = {
 CHILDREN = ['0-4', '5-9', '10-14']
 CHILD_SECTORS = ["Child Protection", "Education"]
 RATE_EXCEPTIONS = {}
+
 ##### ------ FUNCTIONS------- ###
 def build_projects():
     """
@@ -239,32 +240,57 @@ def build_children_share(df_pyramid):
     total_per_district = df_pyramid.groupby("District")["Population"].sum()
     children_share = children_per_district / total_per_district
     return children_share
+
+def build_project_years(df_projects):
+    """
+    One row per project and calendar year, with the number of months
+    the project is active in that year (ProjectID, Year, Months).
+    :return: df_years
+    """
+    rows = [
+        (project_id, month)
+        for project_id, start, end in zip(df_projects["ProjectID"], df_projects["StartDate"], df_projects["EndDate"])
+        for month in pd.date_range(start, end, freq="MS")
+    ]
+
+    df_months = pd.DataFrame(rows, columns=["ProjectID", "Month"])
+    df_months["Year"] = df_months["Month"].dt.year
+    df_years = df_months.groupby(["ProjectID", "Year"]).size().reset_index(name="Months")
+    return df_years
 ####### ---------  VALIDATION FUNCTIONS ----------#####
 def validate(df_projects, df_indicators, df_targets, districts_list, df_children_share, df_districts):
     """Stop script if the tables break any of the following rules."""
+
+    expected_rows = df_indicators["ProjectID"].map({project: len(districts) for project, districts in PROJECT_DISTRICTS.items()}).sum()
+
     checks = [
+        (not df_districts.duplicated(subset=["District", "Year"]).any(),
+         "Population data has repeated District and Year rows"),
+        (len(set(PROJECT_DISTRICTS) - set(df_projects["ProjectID"])) == 0,
+         "Key in PROJECT_DISTRICTS that is not a real project"),
         (df_projects["ProjectID"].is_unique, "Duplicate ProjectID"),
-        (df_indicators["IndicatorID"].is_unique, "Duplicate IndicatorID"),
-        (df_targets["District"].notna().all(), "Target with no district (project missing from PROJECT_DISTRICTS)"),
-        (df_targets["District"].isin(districts_list).all(), "Unknown District"),
-        (df_targets["TargetValue"].notna().all(), "Target with no TargetValue"),
-        ((len(df_targets) == 60), "The number of rows is not accurate"),
-        (((df_targets["TargetValue"] >= 1)).all(), "Target value needs to be at least 1"),
         (df_projects["Sector"].isin(list(SECTOR_INDICATORS)).all(), "Sector with no indicator template"),
-        (df_indicators["IndicatorText"].notna().all(), "Missing IndicatorText"),
         ((df_projects["EndDate"] > df_projects["StartDate"]).all(), "EndDate is not after StartDate"),
         ((df_projects["StartDate"].dt.is_month_start).all(), "StartDate is not the 1st of a month"),
         ((df_projects["EndDate"].dt.is_month_end).all(), "EndDate is not a month end"),
+
+        (df_indicators["IndicatorText"].notna().all(), "Missing IndicatorText"),
+        (df_indicators["IndicatorID"].is_unique, "Duplicate IndicatorID"),
         (df_indicators["CountingUnit"].isin([INDIVIDUALS, SERVICES]).all(), "Unknown CountingUnit"),
         (not df_indicators.duplicated(subset=["ProjectID", "IndicatorText"]).any(),
-            "Repeated indicator text within a project"),
-        (not df_targets.duplicated(subset=["IndicatorID", "District"]).any(),
-            "Repeated IndicatorID and District pair"),
-        (not df_districts.duplicated(subset=["District", "Year"]).any(),
-         "Repeated IndicatorID and District pair"),
-        (len(set(PROJECT_DISTRICTS) - set(df_projects["ProjectID"])) == 0, "Key in PROJECT_DISTRICTS that is not a real project"),
+         "Repeated indicator text within a project"),
         (df_indicators["DefaultRate"].notna().all(), "Missing DefaultRate"),
-        (((df_indicators["DefaultRate"] > 0) & (df_indicators["DefaultRate"] < 0.05)).all(), "DefaultRate outside 0 to 0.05"),
+        (((df_indicators["DefaultRate"] > 0) & (df_indicators["DefaultRate"] < 0.05)).all(),
+         "DefaultRate outside 0 to 0.05"),
+
+        (df_targets["District"].notna().all(), "Target with no district (project missing from PROJECT_DISTRICTS)"),
+        (df_targets["District"].isin(districts_list).all(), "Unknown District"),
+        (df_targets["TargetValue"].notna().all(), "Target with no TargetValue"),
+        ((len(df_targets) == expected_rows), "target rows don't match indicators x districts"),
+        (((df_targets["TargetValue"] >= 1)).all(), "Target value needs to be at least 1"),
+        (not df_targets.duplicated(subset=["IndicatorID", "District"]).any(),
+         "Repeated IndicatorID and District pair"),
+
         (df_children_share.notna().all(), "Missing Values"),
         (((df_children_share > 0) & ( df_children_share < 1)).all(), "The children_share is not between 0 and 1")
     ]
