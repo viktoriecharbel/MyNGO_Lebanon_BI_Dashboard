@@ -1,3 +1,10 @@
+"""
+This script reads population_summary_clean.csv, population_age_pyramid.csv
+It creates projects, indicators, targets and targets per year
+Targets are based on the project's start-year population, and a project's length only affects the yearly split, not the total.
+It establishes the necessary details for projects, to serve as simulated projects for the dashboard.
+"""
+
 #### --------- CONFIG (imports, paths, constants)------ ####
 from pathlib import Path
 import pandas as pd
@@ -161,7 +168,6 @@ def build_projects():
 
     return df_projects
 
-
 def build_indicators(df_projects):
     """
     Creates a dataframe with one row per project indicator: IndicatorID, ProjectID, IndicatorText, CountingUnit,
@@ -188,7 +194,7 @@ def round_target(value):
     """
     Rounds values over 10 to the nearest 10, and values below ten to the closest integer
     Small values floored at 1, to avoid division by 0
-    :param raw target (population x rate)
+    :param value: raw target (population x rate)
     :return: rounded target as an int
     """
     if pd.isna(value):
@@ -216,7 +222,8 @@ def build_targets(df_indicators, df_projects, df_districts, children_share):
     df = df_indicators[["IndicatorID", "ProjectID"]].merge(targets, on="ProjectID", how="left")
     df = df.merge(df_projects[["ProjectID", "Sector", "StartDate"]], on="ProjectID", how="left")
     df["Year"] = df["StartDate"].dt.year
-    df = df.merge(df_districts[["District","Year", "Total Population"]], on=["District", "Year"], how="left").drop(columns="Year")
+    df = df.merge(df_districts[["District","Year", "Total Population"]],
+                  on=["District", "Year"], how="left").drop(columns="Year")
     df["ChildrenShare"] = df["District"].map(children_share)
     df["Base"] = df["Total Population"]
     child_rows = df["Sector"].isin(CHILD_SECTORS)
@@ -277,11 +284,14 @@ def build_targets_by_year(df_targets, df_indicators, df_projects):
     df["YearTarget"] = df["CumTarget"] - df.groupby(keys)["CumTarget"].shift(fill_value=0)
 
     return df[keys + ["Year", "YearTarget"]].reset_index(drop=True)
+
 ####### ---------  VALIDATION FUNCTIONS ----------#####
 def validate(df_projects, df_indicators, df_targets, districts_list, df_children_share, df_districts, df_targets_by_year):
     """Stop script if the tables break any of the following rules."""
 
-    expected_rows = df_indicators["ProjectID"].map({project: len(districts) for project, districts in PROJECT_DISTRICTS.items()}).sum()
+    expected_rows =\
+        df_indicators["ProjectID"].map({project: len(districts) for project, districts
+                                        in PROJECT_DISTRICTS.items()}).sum()
     sums = df_targets_by_year.groupby(["IndicatorID", "District"])["YearTarget"].sum().reset_index()
     compare = df_targets[["IndicatorID", "District", "TargetValue"]].merge(sums, on=["IndicatorID", "District"],
                                                                            how="left")
@@ -313,7 +323,7 @@ def validate(df_projects, df_indicators, df_targets, districts_list, df_children
         (not df_targets.duplicated(subset=["IndicatorID", "District"]).any(),
          "Repeated IndicatorID and District pair"),
 
-        (df_children_share.notna().all(), "Missing Values"),
+        (df_children_share.notna().all(), "Missing children share"),
         (((df_children_share > 0) & ( df_children_share < 1)).all(), "The children_share is not between 0 and 1"),
 
         ((df_targets_by_year["YearTarget"] >= 0).all(), "YearTarget is lower than 0"),
@@ -325,7 +335,6 @@ def validate(df_projects, df_indicators, df_targets, districts_list, df_children
         raise ValueError("Validation failed:\n- " + "\n- ".join(failures))
 
 ######------SCRIPT-------#####
-
 if __name__ == "__main__":
     # Requires population_summary_clean.csv, which is produced by 02_clean_population.py
     df_districts = pd.read_csv(OUTPUT_DIR/"population_summary_clean.csv")
@@ -333,14 +342,15 @@ if __name__ == "__main__":
     df_pyramid = pd.read_csv(OUTPUT_DIR / "population_age_pyramid_clean.csv")
     df_projects = build_projects()
     df_indicators = build_indicators(df_projects)
-    df_children_share = build_children_share(df_pyramid)
-    df_targets = build_targets(df_indicators, df_projects, df_districts, df_children_share)
+    children_share = build_children_share(df_pyramid)
+    df_targets = build_targets(df_indicators, df_projects, df_districts, children_share)
     df_targets_by_year = build_targets_by_year(df_targets, df_indicators, df_projects)
-    validate(df_projects, df_indicators, df_targets, districts_list, df_children_share, df_districts, df_targets_by_year)
+    validate(df_projects, df_indicators, df_targets, districts_list, children_share, df_districts, df_targets_by_year)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     tables = {"projects": df_projects,
               "indicators": df_indicators.drop(columns="DefaultRate"),
-              "targets": df_targets, "targets_by_year" : df_targets_by_year,
+              "targets": df_targets, 
+              "targets_by_year" : df_targets_by_year,
               }
     for name, df in tables.items():
         df.to_csv(OUTPUT_DIR / f"{name}.csv", index=False)
