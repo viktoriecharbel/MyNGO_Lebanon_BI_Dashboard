@@ -257,12 +257,34 @@ def build_project_years(df_projects):
     df_months["Year"] = df_months["Month"].dt.year
     df_years = df_months.groupby(["ProjectID", "Year"]).size().reset_index(name="Months")
     return df_years
+
+def build_targets_by_year(df_targets, df_indicators, df_projects):
+    """
+    Splits each total target into calendar years, in proportion to the months the project is active in each year.
+    Rounded on the running total, yearly values always add up exactly to TargetValue.
+    :return: df_targets_by_year (IndicatorID, District, Year, YearTarget)
+    """
+    df_years = build_project_years(df_projects)
+    df_years["TotalMonths"] = df_years.groupby("ProjectID")["Months"].transform("sum")
+
+    df = df_targets.merge(df_indicators[["IndicatorID", "ProjectID"]], on="IndicatorID", how="left")
+    df = df.merge(df_years, on="ProjectID", how="left")
+
+    keys = ["IndicatorID", "District"]
+    df = df.sort_values(keys + ["Year"])
+    df["CumMonths"] = df.groupby(keys)["Months"].cumsum()
+    df["CumTarget"] = (df["TargetValue"] * df["CumMonths"] / df["TotalMonths"]).round().astype(int)
+    df["YearTarget"] = df["CumTarget"] - df.groupby(keys)["CumTarget"].shift(fill_value=0)
+
+    return df[keys + ["Year", "YearTarget"]].reset_index(drop=True)
 ####### ---------  VALIDATION FUNCTIONS ----------#####
-def validate(df_projects, df_indicators, df_targets, districts_list, df_children_share, df_districts):
+def validate(df_projects, df_indicators, df_targets, districts_list, df_children_share, df_districts, df_targets_by_year):
     """Stop script if the tables break any of the following rules."""
 
     expected_rows = df_indicators["ProjectID"].map({project: len(districts) for project, districts in PROJECT_DISTRICTS.items()}).sum()
-
+    sums = df_targets_by_year.groupby(["IndicatorID", "District"])["YearTarget"].sum().reset_index()
+    compare = df_targets[["IndicatorID", "District", "TargetValue"]].merge(sums, on=["IndicatorID", "District"],
+                                                                           how="left")
     checks = [
         (not df_districts.duplicated(subset=["District", "Year"]).any(),
          "Population data has repeated District and Year rows"),
@@ -292,7 +314,11 @@ def validate(df_projects, df_indicators, df_targets, districts_list, df_children
          "Repeated IndicatorID and District pair"),
 
         (df_children_share.notna().all(), "Missing Values"),
-        (((df_children_share > 0) & ( df_children_share < 1)).all(), "The children_share is not between 0 and 1")
+        (((df_children_share > 0) & ( df_children_share < 1)).all(), "The children_share is not between 0 and 1"),
+
+        ((df_targets_by_year["YearTarget"] >= 0).all(), "YearTarget is lower than 0"),
+        ((compare["YearTarget"] == compare["TargetValue"]).all(), "Yearly targets don't add up to the total target")
+
     ]
     failures = [message for passed, message in checks if not passed]
     if failures:
@@ -309,10 +335,13 @@ if __name__ == "__main__":
     df_indicators = build_indicators(df_projects)
     df_children_share = build_children_share(df_pyramid)
     df_targets = build_targets(df_indicators, df_projects, df_districts, df_children_share)
-    validate(df_projects, df_indicators, df_targets, districts_list, df_children_share, df_districts)
+    df_targets_by_year = build_targets_by_year(df_targets, df_indicators, df_projects)
+    validate(df_projects, df_indicators, df_targets, districts_list, df_children_share, df_districts, df_targets_by_year)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    tables = {"projects": df_projects, "indicators": df_indicators.drop(columns="DefaultRate"), "targets": df_targets}
+    tables = {"projects": df_projects,
+              "indicators": df_indicators.drop(columns="DefaultRate"),
+              "targets": df_targets, "targets_by_year" : df_targets_by_year,
+              }
     for name, df in tables.items():
         df.to_csv(OUTPUT_DIR / f"{name}.csv", index=False)
         print(f"Saved {name}.csv ({len(df)} rows)")
-
