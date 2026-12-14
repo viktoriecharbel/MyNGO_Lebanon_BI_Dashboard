@@ -342,10 +342,10 @@ if __name__ == "__main__":
     df_pyramid = pd.read_csv(OUTPUT_DIR / "population_age_pyramid_clean.csv")
     df_projects = build_projects()
     df_indicators = build_indicators(df_projects)
-    children_share = build_children_share(df_pyramid)
-    df_targets = build_targets(df_indicators, df_projects, df_districts, children_share)
+    df_children_share = build_children_share(df_pyramid)
+    df_targets = build_targets(df_indicators, df_projects, df_districts, df_children_share)
     df_targets_by_year = build_targets_by_year(df_targets, df_indicators, df_projects)
-    validate(df_projects, df_indicators, df_targets, districts_list, children_share, df_districts, df_targets_by_year)
+    validate(df_projects, df_indicators, df_targets, districts_list, df_children_share, df_districts, df_targets_by_year)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     tables = {"projects": df_projects,
               "indicators": df_indicators.drop(columns="DefaultRate"),
